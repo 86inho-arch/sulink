@@ -349,6 +349,13 @@ select{width:100%;padding:10px 11px;border-radius:10px;border:1px solid rgba(255
 .mailstat.fail{border-color:rgba(255,123,114,.40);background:rgba(255,123,114,.08)}
 .mailstat.fail .msic{background:rgba(255,123,114,.18);color:var(--bad)}
 .mailstat .msbtn{display:inline-block;margin-top:8px;padding:8px 12px;border-radius:10px;font-size:12px;font-weight:700;text-decoration:none;color:#0A1322;background:linear-gradient(180deg,#F5CB70,#E2A63A)}
+.mailstat .mslinks{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;align-items:center}
+.mailstat .mslinks .msbtn{margin-top:0}
+.mailstat button.msbtn{border:0;font-family:inherit;cursor:pointer;line-height:1.35}
+.mailstat .msbtn.ghost{color:#E9F0F8;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.22)}
+.mailstat .mslinks.slim{gap:6px;margin-top:7px}
+.mailstat .mslinks.slim a,.mailstat .mslinks.slim button{color:#9FE9C6;font-weight:700;font-size:11.5px;background:none;border:0;padding:0;font-family:inherit;text-decoration:underline;cursor:pointer}
+.mailstat .mslinks.slim span{color:rgba(198,210,226,.45);font-size:11px}
 
 /* ---------- history ---------- */
 .hcard{border:1px solid var(--line2);border-radius:16px;padding:13px;background:rgba(255,255,255,.025);margin-bottom:10px}
@@ -1652,12 +1659,14 @@ document.addEventListener('click', function(e){
   if(d){ const b=getBooking(d.dataset.no); if(b) downloadQuote(b); else toast('접수 내역을 찾을 수 없습니다'); }
 });
 
-/* ===================== 담당자 메일 발송 (FormSubmit) ===================== */
+/* ===================== 담당자 메일 발송 (Web3Forms) ===================== */
 const MAIL_TO = 'sulink_cp@naver.com';
-const MAIL_ENDPOINT = 'https://formsubmit.co/ajax/' + MAIL_TO;
+const WEB3FORMS_KEY = '0f1501fb-0cec-428d-96ef-855f42b0c864';
+const MAIL_ENDPOINT = 'https://api.web3forms.com/submit';
+const MAIL_FALLBACK = { booking: null, qna: null };
 function mailMoney(n){ return (Number(n)>0 ? fmt(Number(n)) : '0') + '원'; }
 
-async function postFormSubmit(payload){
+async function postWeb3Forms(payload){
   const ctl = new AbortController();
   const timer = setTimeout(function(){ try{ ctl.abort(); }catch(e){} }, 15000);
   try{
@@ -1670,7 +1679,7 @@ async function postFormSubmit(payload){
     const raw = await res.text();
     let data = null;
     try{ data = JSON.parse(raw); }catch(e){}
-    const ok = !!res.ok && data && String(data.success) === 'true';
+    const ok = !!res.ok && !!data && (data.success === true || String(data.success) === 'true');
     return { ok: ok, status: res.status, data: data, raw: String(raw || '').slice(0, 400) };
   }catch(err){
     return { ok: false, status: 0, data: null, raw: '', error: (err && err.name === 'AbortError') ? 'timeout' : 'network' };
@@ -1678,6 +1687,54 @@ async function postFormSubmit(payload){
     clearTimeout(timer);
   }
 }
+
+/* 자동 발송 성공/실패와 관계없이 쓸 수 있는 백업 경로(메일 앱 · 내용 복사) */
+function mailFallbackLink(kind, subject, text){
+  MAIL_FALLBACK[kind] = { subject: subject, text: text };
+  return 'mailto:' + MAIL_TO + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(text);
+}
+function mailBackupButtons(kind, href, slim, sendLabel){
+  if(slim){
+    return '<div class="mslinks slim">'+
+      '<a href="' + href + '">✉ 메일 앱으로 보내기</a><span>·</span>'+
+      '<button type="button" data-act="copy" data-kind="' + kind + '">📋 내용 복사</button></div>';
+  }
+  return '<div class="mslinks">'+
+    '<a class="msbtn" href="' + href + '">✉ ' + (sendLabel || '메일 앱으로 보내기') + '</a>'+
+    '<button type="button" class="msbtn ghost" data-act="copy" data-kind="' + kind + '">📋 내용 복사</button></div>';
+}
+function copyPlainText(text){
+  try{
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly','');
+    ta.style.position = 'fixed'; ta.style.top = '-1000px'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try{ ta.setSelectionRange(0, text.length); }catch(e){}
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return !!ok;
+  }catch(e){ return false; }
+}
+document.addEventListener('click', function(e){
+  const btn = e.target.closest('[data-act="copy"]');
+  if(!btn) return;
+  e.preventDefault();
+  const rec = MAIL_FALLBACK[btn.dataset.kind];
+  if(!rec || !rec.text){ toast('복사할 내용이 없습니다'); return; }
+  const text = rec.subject + '\n\n' + rec.text;
+  const done = function(){
+    btn.textContent = '✓ 복사됨';
+    toast('접수 내용을 복사했습니다 · 메일에 붙여넣어 보내세요');
+  };
+  const fail = function(){ toast('복사에 실패했습니다 · 위의 메일 앱 버튼을 이용해 주세요'); };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(function(){
+      if(copyPlainText(text)) done(); else fail();
+    });
+  }else{
+    if(copyPlainText(text)) done(); else fail();
+  }
+});
 
 function setMailBox(kind, phase, html){
   const box = document.getElementById(kind === 'booking' ? 'mailStat' : 'qnaMailStat');
@@ -1706,9 +1763,9 @@ function bookingConditionText(r){
 }
 function bookingMailPayload(r){
   return {
-    _subject: '[SU LINK 견적·예약] ' + r.company + ' · ' + r.date + ' · ' + r.no,
-    _template: 'table',
-    _captcha: 'false',
+    access_key: WEB3FORMS_KEY,
+    subject: '[SU LINK 견적·예약] ' + r.company + ' · ' + r.date + ' · ' + r.no,
+    from_name: 'SU LINK COMPANY',
     '접수번호': r.no,
     '접수일시': r.createdText,
     '회사·팀명': r.company,
@@ -1734,46 +1791,53 @@ function bookingMailText(r){
 
 async function sendBookingMail(r){
   if(!r || !r.no) return;
+  MAIL_FALLBACK.booking = null;
   setMailBox('booking','wait','<span class="msic">✉</span><div><b>담당자 메일로 접수 내역을 보내는 중…</b><em>' + MAIL_TO + '</em></div>');
-  const res = await postFormSubmit(bookingMailPayload(r));
+  const subject = '[SU LINK 견적·예약] ' + r.company + ' · ' + r.date + ' · ' + r.no;
+  const href = mailFallbackLink('booking', subject, bookingMailText(r));
+  const res = await postWeb3Forms(bookingMailPayload(r));
   if(res.ok){
-    setMailBox('booking','ok','<span class="msic">✓</span><div><b>담당자 메일(' + MAIL_TO + ')로 접수 내역이 전송되었습니다</b><em>접수번호 ' + esc(r.no) + ' · 회신은 영업시간 기준 24시간 이내</em></div>');
+    setMailBox('booking','ok','<span class="msic">✓</span><div><b>담당자 메일(' + MAIL_TO + ')로 접수 내역이 전송되었습니다</b><em>접수번호 ' + esc(r.no) + ' · 회신은 영업시간 기준 24시간 이내</em>'+
+      mailBackupButtons('booking', href, true) + '</div>');
     return;
   }
-  const firstTime = !!(res.data && /activat/i.test(String(JSON.stringify(res.data))));
-  const head = firstTime
-    ? '담당자 메일 첫 인증이 필요합니다'
-    : (res.error === 'timeout' ? '메일 전송 시간이 초과되었습니다' : '메일 자동 전송에 실패했습니다');
-  const note = firstTime
-    ? 'sulink_cp@naver.com 받은편지함의 FormSubmit 인증 메일에서 Activate를 한 번 누르면 이후 접수는 자동 발송됩니다.'
-    : '아래 버튼으로 담당자 메일 앱에서 바로 보내실 수 있습니다. 접수번호는 이 기기에 저장되어 있습니다.';
-  const subject = encodeURIComponent('[SU LINK 견적·예약] ' + r.company + ' · ' + r.date + ' · ' + r.no);
-  const body = encodeURIComponent(bookingMailText(r));
-  setMailBox('booking','fail','<span class="msic">!</span><div><b>' + head + '</b><em>' + note + '</em><a class="msbtn" href="mailto:' + MAIL_TO + '?subject=' + subject + '&body=' + body + '">메일 앱으로 접수 내역 보내기</a></div>');
+  const head = (res.error === 'timeout')
+    ? '메일 전송 시간이 초과되었습니다'
+    : '메일 자동 전송에 실패했습니다';
+  const note = '아래 버튼으로 담당자 메일 앱에서 바로 보내거나 내용을 복사해 보내주세요. 접수번호는 이 기기에 저장되어 있습니다.';
+  setMailBox('booking','fail','<span class="msic">!</span><div><b>' + head + '</b><em>' + note + '</em>'+
+    mailBackupButtons('booking', href, false, '메일 앱으로 접수 내역 보내기') + '</div>');
 }
 
 function qnaMailPayload(q){
   return {
-    _subject: '[SU LINK 1:1 문의] ' + (q.who || '익명') + ' · ' + q.atText,
-    _template: 'table',
-    _captcha: 'false',
+    access_key: WEB3FORMS_KEY,
+    subject: '[SU LINK 1:1 문의] ' + (q.who || '익명') + ' · ' + q.atText,
+    from_name: 'SU LINK COMPANY',
     '문의구분': '1:1 문의',
     '접수시각': q.atText,
     '질문내용': q.text,
     '작성자/연락처': q.who || '익명 (미입력)'
   };
 }
+function qnaMailText(q){
+  return '문의내용: ' + q.text + '\n작성자/연락처: ' + (q.who || '익명 (미입력)') + '\n접수시각: ' + q.atText;
+}
 async function sendQnaMail(q){
   if(!q) return;
+  MAIL_FALLBACK.qna = null;
   setMailBox('qna','wait','<span class="msic">✉</span><div><b>담당자 메일로 문의를 보내는 중…</b><em>' + MAIL_TO + '</em></div>');
-  const res = await postFormSubmit(qnaMailPayload(q));
+  const subject = '[SU LINK 1:1 문의] ' + (q.who || '익명') + ' · ' + q.atText;
+  const href = mailFallbackLink('qna', subject, qnaMailText(q));
+  const res = await postWeb3Forms(qnaMailPayload(q));
   if(res.ok){
-    setMailBox('qna','ok','<span class="msic">✓</span><div><b>담당자 메일(' + MAIL_TO + ')로 문의가 전송되었습니다</b><em>확인 후 답변드리겠습니다.</em></div>');
+    setMailBox('qna','ok','<span class="msic">✓</span><div><b>담당자 메일(' + MAIL_TO + ')로 문의가 전송되었습니다</b><em>확인 후 답변드리겠습니다.</em>'+
+      mailBackupButtons('qna', href, true) + '</div>');
     return;
   }
-  const subject = encodeURIComponent('[SU LINK 1:1 문의] ' + (q.who || '익명'));
-  const body = encodeURIComponent('문의내용: ' + q.text + '\n작성자/연락처: ' + (q.who || '익명 (미입력)') + '\n접수시각: ' + q.atText);
-  setMailBox('qna','fail','<span class="msic">!</span><div><b>메일 자동 전송에 실패했습니다</b><em>아래 버튼으로 담당자 메일 앱에서 바로 보내실 수 있습니다.</em><a class="msbtn" href="mailto:' + MAIL_TO + '?subject=' + subject + '&body=' + body + '">메일 앱으로 문의 보내기</a></div>');
+  const head = (res.error === 'timeout') ? '메일 전송 시간이 초과되었습니다' : '메일 자동 전송에 실패했습니다';
+  setMailBox('qna','fail','<span class="msic">!</span><div><b>' + head + '</b><em>아래 버튼으로 담당자 메일 앱에서 바로 보내거나 내용을 복사해 보내주세요.</em>'+
+    mailBackupButtons('qna', href, false, '메일 앱으로 문의 보내기') + '</div>');
 }
 
 /* ===================== 내역 ===================== */
