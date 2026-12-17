@@ -1739,7 +1739,7 @@ document.addEventListener('click', function(e){
 function setMailBox(kind, phase, html){
   const box = document.getElementById(kind === 'booking' ? 'mailStat' : 'qnaMailStat');
   if(!box) return;
-  box.classList.remove('wait','ok','fail');
+  box.classList.remove('hidden','wait','ok','fail');
   box.classList.add(phase);
   box.innerHTML = html;
 }
